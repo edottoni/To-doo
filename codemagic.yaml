@@ -1,0 +1,81 @@
+# Codemagic — Casa em dia.
+# Usa mac_mini_m2, o tipo de máquina disponível no plano gratuito (linux_x2 exige plano pago).
+# Workflow "app-debug": sem nenhuma configuração, gera um APK instalável.
+# Workflow "app-release": exige um keystore enviado em Team settings > Code signing identities com a referência casa_em_dia_keystore.
+workflows:
+  app-debug:
+    name: Casa em dia - APK debug
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      java: 17
+    scripts:
+      - name: Preparar SDK e Gradle
+        script: |
+          cd "$CM_BUILD_DIR"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          if [ ! -f gradlew ]; then
+            if command -v gradle >/dev/null 2>&1; then
+              gradle wrapper --gradle-version 8.9
+            else
+              curl -sSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+              unzip -q /tmp/gradle.zip -d /tmp
+              /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9
+            fi
+          fi
+          chmod +x gradlew
+      - name: Compilar APK
+        script: |
+          cd "$CM_BUILD_DIR"
+          ./gradlew :app-main:assembleDebug --no-daemon --stacktrace
+    artifacts:
+      - app-main/build/outputs/**/*.apk
+
+  app-release:
+    name: Casa em dia - APK release assinado
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      java: 17
+      android_signing:
+        - casa_em_dia_keystore
+    scripts:
+      - name: Preparar SDK e Gradle
+        script: |
+          cd "$CM_BUILD_DIR"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          if [ ! -f gradlew ]; then
+            if command -v gradle >/dev/null 2>&1; then
+              gradle wrapper --gradle-version 8.9
+            else
+              curl -sSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+              unzip -q /tmp/gradle.zip -d /tmp
+              /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9
+            fi
+          fi
+          chmod +x gradlew
+      - name: Conferir a chave de assinatura
+        script: |
+          if [ -z "$CM_KEYSTORE_PATH" ] || [ -z "$CM_KEY_ALIAS" ]; then
+            echo "ERRO: a keystore casa_em_dia_keystore não foi carregada."
+            echo "Confira em Teams > Code signing identities > Android keystores se o Reference name é exatamente casa_em_dia_keystore."
+            exit 1
+          fi
+          echo "Keystore carregada. Alias: $CM_KEY_ALIAS"
+      - name: Compilar APK release
+        script: |
+          cd "$CM_BUILD_DIR"
+          ./gradlew :app-main:assembleRelease --no-daemon --stacktrace
+      - name: Verificar a assinatura do APK
+        script: |
+          cd "$CM_BUILD_DIR"
+          APK=$(ls app-main/build/outputs/apk/release/*.apk | head -n 1)
+          BT=$(ls "$ANDROID_SDK_ROOT/build-tools" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BT/apksigner"
+          if [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK" | grep -i "SHA-256" || { echo "ERRO: o APK não está assinado corretamente"; exit 1; }
+          else
+            echo "Aviso: apksigner não encontrado; verificação de assinatura pulada."
+          fi
+    artifacts:
+      - app-main/build/outputs/**/*.apk
